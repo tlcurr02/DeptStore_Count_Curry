@@ -1,0 +1,206 @@
+package curryCalCustomers;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadLocalRandom;
+
+public class DeptCalCustomers_Curry {
+
+    public static void main(String[] args) {
+        // Scenario 01: High-traffic bottleneck (Default 3 rooms, 25 customers)
+        Scenario scen1 = new Scenario(1, 3, 25, 0);
+        scen1.runScenario();
+
+        // Scenario 02: Optimized Capacity (Expanded to 6 rooms for the same traffic)
+        Scenario scen2 = new Scenario(2, 6, 25, 0);
+        scen2.runScenario();
+
+        // Scenario 03: Stress/Load testing (Forcing heavy loads: 12 items per person across 4 rooms)
+        Scenario scen3 = new Scenario(3, 4, 15, 12);
+        scen3.runScenario();
+    }
+
+    // Structure to hold metrics collected from each customer thread
+    static class CustomerMetrics {
+        int itemsTried;
+        double waitTime;   // in simulated minutes
+        double usageTime;  // in simulated minutes
+
+        public CustomerMetrics(int itemsTried, double waitTime, double usageTime) {
+            this.itemsTried = itemsTried;
+            this.waitTime = waitTime;
+            this.usageTime = usageTime;
+        }
+    }
+
+    // Manages the allocation of dressing rooms using a semaphore
+    public static class DressingRooms {
+        private final int rooms;
+        private final Semaphore semaphore;
+
+        // Default constructor uses 3 rooms
+        public DressingRooms() {
+            this(3);
+        }
+
+        // Constructor taking the number of available rooms
+        public DressingRooms(int rooms) {
+            this.rooms = rooms;
+            // Fair set to true ensures First-In, First-Out (FIFO) ordering for waiting customers
+            this.semaphore = new Semaphore(rooms, true);
+        }
+
+        // Public method to gain access; blocks if no rooms are available
+        public void requestRoom() throws InterruptedException {
+            semaphore.acquire();
+        }
+
+        // Public method to vacate and release the room
+        public void releaseRoom() {
+            semaphore.release();
+        }
+
+        public int getRoomCount() {
+            return rooms;
+        }
+    }
+
+    // Customer implemented as a Thread
+    static class Customer extends Thread {
+        private final int customerId;
+        private final DressingRooms dressingRooms;
+        private final int maxPolicyItems;
+        private int items;
+        private final List<CustomerMetrics> metricsList;
+        
+        // 1 simulated minute = 10 milliseconds of real execution time
+        private static final double TIME_SCALE = 0.01; 
+
+        public Customer(int customerId, DressingRooms dressingRooms, int clothingItems, int maxPolicyItems, List<CustomerMetrics> metricsList) {
+            this.customerId = customerId;
+            this.dressingRooms = dressingRooms;
+            this.maxPolicyItems = maxPolicyItems;
+            this.metricsList = metricsList;
+
+            // ClothingItems = 0 indicates use of a random number
+            if (clothingItems == 0) {
+                this.items = ThreadLocalRandom.current().nextInt(1, maxPolicyItems + 1);
+            } else {
+                this.items = clothingItems;
+            }
+        }
+
+        @Override
+        public void run() {
+            long startWait = System.nanoTime();
+
+            try {
+                // Request a room (Blocks here if all rooms are occupied)
+                dressingRooms.requestRoom();
+                
+                long endWait = System.nanoTime();
+                // Convert nanoseconds to real-world seconds
+                double waitTimeRealSec = (endWait - startWait) / 1_000_000_000.0;
+                
+                double usageTimeSimMinutes = 0.0;
+
+                // Simulate trying on each item
+                for (int i = 0; i < items; i++) {
+                    // Each item takes 1 to 3 minutes
+                    double itemSimMinutes = ThreadLocalRandom.current().nextDouble(1.0, 3.0);
+                    usageTimeSimMinutes += itemSimMinutes;
+                    
+                    // Convert simulated minutes to real milliseconds for sleeping
+                    long sleepMs = (long) (itemSimMinutes * TIME_SCALE * 1000);
+                    Thread.sleep(sleepMs);
+                }
+
+                // Leave the dressing room
+                dressingRooms.releaseRoom();
+
+                // Convert real waiting seconds back into simulated minutes
+                double waitTimeSimMinutes = waitTimeRealSec / TIME_SCALE;
+
+                // Record metrics securely in a thread-safe list
+                metricsList.add(new CustomerMetrics(items, waitTimeSimMinutes, usageTimeSimMinutes));
+
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    // Scenario class executing a unique configuration
+    static class Scenario {
+        private final int scenarioId;
+        private final int numRooms;
+        private final int numCustomers;
+        private final int forcedItems;
+
+        public Scenario(int scenarioId, int numRooms, int numCustomers, int forcedItems) {
+            this.scenarioId = scenarioId;
+            this.numRooms = numRooms;
+            this.numCustomers = numCustomers;
+            this.forcedItems = forcedItems;
+        }
+
+        // Dynamic execution routine following the naming constraint scenarioXX
+        public void runScenario() {
+            String methodName = String.format("scenario%02d", scenarioId);
+            System.out.println("\n--- Running " + methodName + " ---");
+
+            long startRealTime = System.nanoTime();
+
+            DressingRooms roomsInstance = new DressingRooms(numRooms);
+            // Thread-safe list to collect concurrent metrics
+            List<CustomerMetrics> metricsList = new CopyOnWriteArrayList<>();
+            List<Customer> customers = new ArrayList<>();
+
+            // Create customers as specified
+            for (int i = 1; i <= numCustomers; i++) {
+                Customer customer = new Customer(i, roomsInstance, forcedItems, 6, metricsList);
+                customers.add(customer);
+                customer.start();
+            }
+
+            // Wait for all customers to finish
+            for (Customer customer : customers) {
+                try {
+                    customer.join();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+
+            long endRealTime = System.nanoTime();
+
+            // Calculations & Metrics Gathering
+            double totalRealTimeSec = (endRealTime - startRealTime) / 1_000_000_000.0;
+            double totalSimulatedElapsed = totalRealTimeSec / 0.01; // Scale back to sim minutes
+
+            int totalItems = 0;
+            double totalWait = 0.0;
+            double totalUsage = 0.0;
+
+            for (CustomerMetrics m : metricsList) {
+                totalItems += m.itemsTried;
+                totalWait += m.waitTime;
+                totalUsage += m.usageTime;
+            }
+
+            double avgItems = numCustomers > 0 ? (double) totalItems / numCustomers : 0;
+            double avgWait = numCustomers > 0 ? totalWait / numCustomers : 0;
+            double avgUsage = numCustomers > 0 ? totalUsage / numCustomers : 0;
+
+            // Print Report
+            System.out.printf("Configuration: %d Rooms | %d Customers\n", numRooms, numCustomers);
+            System.out.printf("Total Simulated Time: %.2f mins\n", totalSimulatedElapsed);
+            System.out.printf("Total Customers Processed: %d\n", numCustomers);
+            System.out.printf("Average Items per Customer: %.2f\n", avgItems);
+            System.out.printf("Average Room Usage Time: %.2f mins\n", avgUsage);
+            System.out.printf("Average Time Spent Waiting: %.2f mins\n", avgWait);
+        }
+    }
+}
